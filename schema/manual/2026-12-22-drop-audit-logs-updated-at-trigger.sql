@@ -1,0 +1,19 @@
+-- Manual migration applied to the live database on 2026-12-22 (see notes below; reversible with the saved definition).
+--
+-- Why: audit_logs has NO updated_at column, yet carried
+--   CREATE TRIGGER update_audit_logs_updated_at BEFORE UPDATE ON public.audit_logs
+--       FOR EACH ROW EXECUTE FUNCTION update_updated_at_column()
+-- That function assigns NEW.updated_at, so EVERY update of an audit_logs row raised
+--   ERROR: record "new" has no field "updated_at"
+-- The tenants -> audit_logs foreign key is ON DELETE SET NULL, which is an UPDATE of audit_logs.
+-- Result: deleting ANY tenant always failed and rolled back.
+--
+-- Applied:  DROP TRIGGER update_audit_logs_updated_at ON audit_logs;
+-- Rollback:  CREATE TRIGGER update_audit_logs_updated_at BEFORE UPDATE ON public.audit_logs
+--            FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+--            (this re-introduces the failure; do not roll back on a live system)
+--
+-- Same defect class still present (NOT changed - not needed for this fix; review before touching):
+--   notifications carries update_notifications_updated_at but has no updated_at column.
+--   Any UPDATE of a notifications row will fail the same way.
+

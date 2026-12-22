@@ -1,0 +1,32 @@
+<!doctype html><html><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Hotspot Admin</title>  <script type="module" crossorigin src="/assets/index-CmLd7HwR.js?v=2"></script>
+  <link rel="stylesheet" crossorigin href="/assets/index-DNU4xk8y.css?v=2">
+<script>
+/* self-heal check */
+(function(){
+  try {
+    var p = location.pathname;
+    var onAuthPage = p.indexOf('/login') >= 0 || p.indexOf('/signup') >= 0;
+    var at = localStorage.getItem('access_token');
+    var rt = localStorage.getItem('refresh_token');
+    // Heuristic: JWTs have two dots; anything else is legacy garbage.
+    var looksJwt = function(t){ return typeof t === 'string' && t.split('.').length === 3; };
+    if (onAuthPage && (!looksJwt(at) || !looksJwt(rt))) {
+      localStorage.removeItem('access_token');
+      localStorage.removeItem('refresh_token');
+      localStorage.removeItem('user');
+      return;
+    }
+    // Expired access token with no/invalid refresh: clear before app wakes and panics.
+    if (at && looksJwt(at)) {
+      try {
+        var payload = JSON.parse(atob((at.split('.')[1] || '').replace(/-/g, '+').replace(/_/g, '/')));
+        if (payload.exp && payload.exp * 1000 < Date.now() && !looksJwt(rt)) {
+          localStorage.removeItem('access_token');
+          localStorage.removeItem('refresh_token');
+          localStorage.removeItem('user');
+        }
+      } catch (e) { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); localStorage.removeItem('user'); }
+    }
+  } catch (e) {}
+})();
+</script></head><body><div id="root"></div></body></html>

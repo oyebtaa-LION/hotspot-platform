@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Hotspot Admin — Billing Console</title>
+<style>
+  :root{--bg:#0f172a;--panel:#1e293b;--line:#334155;--txt:#e2e8f0;--mut:#94a3b8;--acc:#e11d48;--ok:#10b981;--warn:#f59e0b}
+  *{box-sizing:border-box;font-family:system-ui,Segoe UI,Roboto,sans-serif}
+  body{margin:0;background:var(--bg);color:var(--txt)}
+  header{display:flex;gap:16px;align-items:center;padding:14px 22px;border-bottom:1px solid var(--line);background:var(--panel)}
+  header h1{font-size:18px;margin:0;font-weight:600}
+  header .spacer{flex:1}
+  header button{background:var(--acc);border:0;color:#fff;padding:8px 14px;border-radius:8px;font-weight:600;cursor:pointer}
+  main{max-width:1180px;margin:0 auto;padding:22px;display:grid;gap:18px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .card h3{margin:0 0 6px;font-size:13px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em}
+  .card .v{font-size:22px;font-weight:700}
+  section{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px}
+  section h2{margin:0 0 12px;font-size:15px;font-weight:600}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th{text-align:left;color:var(--mut);font-weight:500;padding:8px 10px;border-bottom:1px solid var(--line)}
+  td{padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  .pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700}
+  .pill.review{background:rgba(245,158,11,.15);color:var(--warn)}
+  .pill.paid{background:rgba(16,185,129,.15);color:var(--ok)}
+  .pill.void{background:rgba(148,163,184,.15);color:var(--mut)}
+  .btn{border:0;border-radius:7px;padding:6px 12px;font-weight:600;cursor:pointer;margin-right:6px}
+  .btn.ok{background:var(--ok);color:#062}
+  .btn.bad{background:#7f1d1d;color:#fecaca}
+  .btn.go{background:var(--acc);color:#fff}
+  .muted{color:var(--mut);font-size:12px}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px}
+  input,select{background:#0b1522;border:1px solid var(--line);color:var(--txt);border-radius:7px;padding:8px 10px;font-size:13px}
+  .toast{position:fixed;right:18px;bottom:18px;background:var(--panel);border:1px solid var(--line);padding:12px 16px;border-radius:10px;display:none;font-size:13px}
+  a.lnk{color:#7dd3fc;text-decoration:none}
+</style>
+</head>
+<body>
+<header>
+  <h1>💳 Billing Console</h1>
+  <span class="muted" id="whoami"></span>
+  <div class="spacer"></div>
+  <a class="lnk" href="/hotspot-admin/">← Back to Admin</a>
+</header>
+<main>
+  <div class="cards" id="stats"></div>
+  <section>
+    <h2>Pending offline payments (bank transfer / POS / cash)</h2>
+    <div id="pending">Loading…</div>
+  </section>
+  <section>
+    <h2>Invoices</h2>
+    <div class="row">
+      <select id="invScope">
+        <option value="">All tenants</option>
+      </select>
+      <button class="btn go" onclick="loadInvoices()">Refresh</button>
+    </div>
+    <div id="invoices">Loading…</div>
+  </section>
+  <section>
+    <h2>Payment providers</h2>
+    <div id="providers">Loading…</div>
+  </section>
+  <section>
+    <h2>Create offline invoice on behalf of tenant</h2>
+    <div class="row">
+      <select id="tSel" style="min-width:280px"></select>
+      <input id="amt" placeholder="Amount" type="number" min="1" step="0.01" value="5000"/>
+      <select id="cur"><option>NGN</option><option>USD</option><option>GHS</option><option>KES</option></select>
+      <select id="meth"><option value="bank_transfer">bank_transfer</option><option value="cash">cash</option><option value="pos">pos</option><option value="other">other</option></select>
+      <input id="note" placeholder="Reference / note" style="flex:1;min-width:220px"/>
+      <button class="btn go" onclick="createManual()">Create pending invoice</button>
+    </div>
+    <p class="muted">Creates a pending_review invoice. The tenant sees it in Billing → Invoices; approve below after confirming the bank/POS payment.</p>
+  </section>
+  <section>
+    <h2>Guest offline purchases (hotspot guests, tenant-approved)</h2>
+    <div id="guestOffline">Loading…</div>
+  </section>
+  <section>
+    <h2>Client enablement (service activation)</h2>
+    <div id="tenants">Loading…</div>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+<script>
+const API = (location.origin.includes(':38081') ? '' : 'http://'+location.hostname+':38081');
+function toast(m){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',3800)}
+function tok(){
+  for (const k of Object.keys(localStorage)) if (k.includes('token')||k.includes('auth')) {
+    try{const v=JSON.parse(localStorage.getItem(k));
+      if(typeof v==='string'&&v.split('.').length===3)return v;
+      if(v&&(v.access_token||v.state?.data?.access_token))return v.access_token||v.state?.data?.access_token;
+    }catch(e){const raw=localStorage.getItem(k);if(raw&&raw.split('.').length===3&&raw.length>60)return raw}
+  }
+  return sessionStorage.getItem('e2e_token')||null;
+}
+const TOKEN = tok();
+if(!TOKEN){document.body.innerHTML='<main><section><h2>Session not found</h2><p class="muted">Log into the admin UI first, then reopen this console: <a class="lnk" href="/hotspot-admin/">/hotspot-admin/</a></p></section></main>'}
+async function api(path,opts={}){
+  const r=await fetch(API+'/api'+path,{...opts,headers:{'Content-Type':'application/json','Authorization':'Bearer '+TOKEN,...(opts.headers||{})}});
+  const d=await r.json().catch(()=>({}));
+  if(r.status===401){document.getElementById('whoami').textContent='token expired — re-login and refresh';return null}
+  return [r.status,d];
+}
+const fmt=n=>new Intl.NumberFormat().format(n)+' '+(cur||'');
+let cur='NGN';
+window.g = {tenants:[]};
+async function boot(){
+  const [s1,me]=await api('/public/auth/me').catch(()=>[null,null]);
+  document.getElementById('whoami').textContent = s1===200? 'superadmin' : '';
+  const [s,t]=await api('/superadmin/tenants'); if(Array.isArray(t)){g.tenants=t;
+    const a=document.getElementById('tSel'), b=document.getElementById('invScope');
+    a.innerHTML=t.map(x=>`<option value="${x.id}">${x.company_name||x.id}</option>`).join('');
+    b.innerHTML='<option value="">All tenants</option>'+t.map(x=>`<option value="${x.id}">${x.company_name||x.id}</option>`).join('');
+  }
+  loadPending();loadInvoices();loadProviders();loadTenants();loadGuestOffline();
+}
+async function loadPending(){
+  const [s,d]=await api('/superadmin/billing/manual/pending?limit=100');
+  if(!Array.isArray(d)){document.getElementById('pending').innerHTML='<p class="muted">failed to load</p>';return}
+  if(!d.length){document.getElementById('pending').innerHTML='<p class="muted">No pending offline payments. ✔</p>';renderStats();return}
+  document.getElementById('pending').innerHTML='<table><tr><th>Invoice</th><th>Tenant</th><th>Amount</th><th>Method</th><th>Ref</th><th>Actions</th></tr>'+
+    d.map(x=>`<tr><td>${x.invoice_number}</td><td>${x.company_name||x.tenant_id}</td><td>${x.amount_due} ${x.currency}</td><td>${x.metadata?.method||'—'}</td><td>${x.metadata?.reference_note||'—'}</td>
+     <td><button class="btn ok" onclick="decide('${x.id}',true)">Approve</button><button class="btn bad" onclick="decide('${x.id}',false)">Reject</button></td></tr>`).join('')+'</table>';
+  renderStats(d.length);
+}
+async function decide(id,ok){
+  const [s,d]=await api('/superadmin/billing/manual/'+id+(ok?'/approve':'/reject'),{method:'POST',body:JSON.stringify(ok?{notes:'approved via billing console'}:{reason:'rejected via billing console'})});
+  toast(s===200? (ok?'Approved — subscription activated/extended':'Rejected') : ('Error '+s+': '+(d.detail||'')));loadPending();loadInvoices();
+}
+async function loadInvoices(){
+  const scope=document.getElementById('invScope').value;
+  const [s,d]=await api('/tenant/billing/invoices?limit=100'+(scope?'&tenant_id='+scope:''));
+  if(!Array.isArray(d)){document.getElementById('invoices').innerHTML='<p class="muted">failed to load</p>';return}
+  document.getElementById('invoices').innerHTML=d.length?'<table><tr><th>Invoice</th><th>Tenant</th><th>Provider</th><th>Amount</th><th>Status</th><th>Paid</th></tr>'+d.map(x=>{
+    const t=(g.tenants.find(z=>z.id===x.tenant_id)||{}).company_name||x.tenant_id;
+    const cls=x.status==='paid'?'paid':(x.status==='pending_review'?'review':'void');
+    return `<tr><td>${x.invoice_number}</td><td>${t}</td><td>${x.provider}</td><td>${x.amount_due} ${x.currency}</td><td><span class="pill ${cls}">${x.status}</span></td><td>${x.paid_at?new Date(x.paid_at).toLocaleString():'—'}</td></tr>`}).join('')+'</table>'
+    :'<p class="muted">No invoices.</p>';
+  renderStats&&renderStats();
+}
+async function loadProviders(){
+  const [s,d]=await api('/tenant/billing/providers');
+  const p=document.getElementById('providers');
+  if(!d){p.innerHTML='<p class="muted">failed to load</p>';return}
+  const pill=v=>v?'<span class="pill paid">configured</span>':'<span class="pill void">not configured</span>';
+  p.innerHTML='<table><tr><th>Provider</th><th>Checkout</th><th>Webhook</th></tr>'+
+   Object.entries(d).map(([k,v])=>`<tr><td style="text-transform:capitalize">${k}</td><td>${pill(v.checkout_configured)}</td><td>${pill(v.webhook_configured)}</td></tr>`).join('')+'</table>';
+}
+async function createManual(){
+  const tid=document.getElementById('tSel').value;
+  const body={amount:document.getElementById('amt').value,currency:document.getElementById('cur').value,interval:'month',method:document.getElementById('meth').value,reference_note:document.getElementById('note').value,tenant_id:tid};
+  const [s,d]=await api('/tenant/billing/manual/request',{method:'POST',body:JSON.stringify(body)});
+  toast(s===200?'Invoice created (pending_review)':('Error '+s+': '+(d.detail||'')));
+  if(s===200){loadPending();loadInvoices()}
+}
+function renderStats(pendingN){
+  const inv=[...document.querySelectorAll('#invoices .pill')];
+  const stats=[
+    ['Pending offline', pendingN!==undefined?pendingN:document.querySelectorAll('#pending .btn').length/2],
+    ['Invoices shown', inv.length],
+    ['Paid', inv.filter(x=>x.className.includes('paid')).length],
+    ['Providers active', document.querySelectorAll('#providers .pill.paid').length],
+  ];
+  document.getElementById('stats').innerHTML=stats.map(([h,v])=>`<div class="card"><h3>${h}</h3><div class="v">${v??'—'}</div></div>`).join('');
+}
+async function loadTenants(){
+  const [s,d]=await api('/superadmin/tenants?limit=200');
+  if(!Array.isArray(d)){document.getElementById('tenants').innerHTML='<p class="muted">failed to load</p>';return}
+  g.tenants=d;
+  const st=x=>{const v=(x.status||'').toLowerCase();return `class="pill ${v==='active'?'paid':(v==='trial'?'review':'void')}"`};
+  document.getElementById('tenants').innerHTML='<table><tr><th>Company</th><th>Email</th><th>Status</th><th>Trial ends</th><th>Actions</th></tr>'+
+    d.map(x=>`<tr><td>${x.company_name||x.id}</td><td class="muted">${x.email||''}</td><td><span ${st(x)}>${x.status}</span></td>
+     <td>${x.trial_ends_at?new Date(x.trial_ends_at).toLocaleDateString():'—'}</td>
+     <td><button class="btn ok" onclick="tenantAct('${x.id}','activate')">Enable / activate</button>
+     <button class="btn bad" onclick="tenantAct('${x.id}','suspend')">Suspend</button></td></tr>`).join('')+'</table>';
+}
+async function tenantAct(id,act){
+  const [s,d]=await api('/superadmin/tenants/'+id+'/'+act,{method:'POST',body:'{}'});
+  toast(s===200?(act==='activate'?'Tenant ENABLED (service active)':'Tenant SUSPENDED'):('Error '+s+': '+(d.detail||'')));
+  loadTenants();
+}
+let gOff=[];
+async function loadGuestOffline(){
+  const [s,d]=await api('/tenant/portal/purchases/offline/pending');
+  if(!Array.isArray(d)){document.getElementById('guestOffline').innerHTML='<p class="muted">failed to load</p>';return}
+  gOff=d;
+  if(!d.length){document.getElementById('guestOffline').innerHTML='<p class="muted">No pending guest offline purchases.</p>';return}
+  document.getElementById('guestOffline').innerHTML='<table><tr><th>Ref</th><th>Hotspot owner</th><th>Package</th><th>Amount</th><th>Guest</th><th>Method</th><th>Actions</th></tr>'+
+   d.map((x,i)=>{const m=x.metadata||{};const gst=(m.guest||{});
+    return `<tr><td>${x.invoice_number}</td><td>${x.company_name||x.tenant_id}</td><td>${m.package_name||''}</td><td>${x.currency} ${x.amount_due}</td><td>${gst.email||gst.full_name||'-'}</td><td>${m.method||''}</td>
+    <td><button class="btn ok" onclick="guestAct('${x.id}','approve')">Approve &amp; issue voucher</button>
+    <button class="btn bad" onclick="guestAct('${x.id}','reject')">Reject</button></td></tr>`}).join('')+'</table>';
+}
+async function guestAct(id,act){
+  const [s,d]=await api('/tenant/portal/purchases/offline/'+id+'/'+act,{method:'POST',body:'{}'});
+  toast(s===200?(act==='approve'?'Approved - voucher issued to guest':'Request rejected'):('Error '+s+': '+(d.detail||'')));
+  loadGuestOffline();loadInvoices();
+}
+boot();
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+# secrets — never commit
+.env
+*.pem
+*.key
+# backups / rollback snapshots (kept on disk + in nightly backup, not in git)
+*.bak
+*.bak-*
+*.backup-*
+rollback/
+dist.old-*/
+.DS_Store
+__pycache__/
+*.pyc

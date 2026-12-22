@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>{{ page_title }}</title>
+  <style>
+    :root {
+      --primary: {{ (portal.primary_color if portal else '#2563eb') or '#2563eb' }};
+      --accent: {{ (portal.accent_color if portal else '#0f172a') or '#0f172a' }};
+      --text: #0f172a;
+      --muted: #475569;
+      --line: #e2e8f0;
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --success: #15803d;
+      --success-bg: #dcfce7;
+      --error: #b91c1c;
+      --error-bg: #fee2e2;
+      --radius: 14px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      color: var(--text);
+      background: var(--bg);
+      line-height: 1.45;
+      -webkit-text-size-adjust: 100%;
+    }
+    .wrap { max-width: 460px; margin: 0 auto; padding: 20px 16px 28px; }
+    header { text-align: center; margin-bottom: 18px; }
+    .logo {
+      width: 64px; height: 64px; margin: 0 auto 10px; border-radius: 16px;
+      background: var(--primary); color: #fff; font-size: 26px; font-weight: 700;
+      display: flex; align-items: center; justify-content: center; overflow: hidden;
+    }
+    .logo img { max-width: 100%; max-height: 100%; object-fit: contain; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .sub { color: var(--muted); font-size: 15px; margin: 0; }
+    .venue {
+      display: inline-block; margin-top: 8px; padding: 4px 12px; border-radius: 999px;
+      background: var(--card); border: 1px solid var(--line); font-size: 13px; color: var(--muted);
+    }
+    .card {
+      background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+      padding: 18px 16px; margin-bottom: 14px;
+    }
+    .card h2 { font-size: 16px; margin: 0 0 12px; }
+    .plans { display: grid; gap: 10px; }
+    .plan {
+      position: relative; display: block; border: 2px solid var(--line); border-radius: 12px;
+      padding: 12px 14px; padding-right: 96px; cursor: pointer;
+    }
+    .plan input { position: absolute; opacity: 0; pointer-events: none; }
+    .plan.selected { border-color: var(--primary); background: #f8fafc; }
+    .plan .name { font-weight: 600; font-size: 16px; display: block; }
+    .plan .meta { color: var(--muted); font-size: 13px; display: block; margin-top: 2px; }
+    .plan .price { position: absolute; top: 12px; right: 14px; font-weight: 700; font-size: 16px; white-space: nowrap; }
+    .empty { color: var(--muted); text-align: center; padding: 8px 0; font-size: 15px; margin: 0; }
+    label.field { display: block; font-size: 13px; font-weight: 600; margin: 12px 0 4px; }
+    label.field.first { margin-top: 0; }
+    input[type=email], input[type=text], input[type=tel], select {
+      width: 100%; padding: 12px 14px; font-size: 16px; border: 1px solid #cbd5e1; border-radius: 10px;
+      background: #fff; color: var(--text); -webkit-appearance: none; margin: 0;
+    }
+    input:focus, select:focus { outline: none; border-color: var(--primary); }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    @media (max-width: 360px) { .row { grid-template-columns: 1fr; } }
+    .pay-title { margin-top: 16px; }
+    .methods { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .method {
+      position: relative; display: block; border: 2px solid var(--line); border-radius: 10px;
+      padding: 10px 6px; text-align: center; cursor: pointer; font-size: 14px; font-weight: 600; color: var(--text);
+    }
+    .method input { position: absolute; opacity: 0; pointer-events: none; }
+    .method.selected { border-color: var(--primary); color: var(--primary); }
+    .method.off { opacity: .5; }
+    button.cta {
+      width: 100%; padding: 14px 16px; margin-top: 16px; border: 0; border-radius: 10px;
+      background: var(--primary); color: #fff; font-size: 16px; font-weight: 700; cursor: pointer;
+    }
+    button.cta:disabled { opacity: .55; cursor: not-allowed; }
+    button.cta.quiet { background: #fff; color: var(--primary); border: 2px solid var(--primary); }
+    .note { margin: 10px 0 0; font-size: 13px; color: var(--muted); text-align: center; }
+    .notice { border-radius: 10px; padding: 12px 14px; font-size: 14px; margin-bottom: 14px; }
+    .notice.error { background: var(--error-bg); color: var(--error); }
+    .notice.ok { background: var(--success-bg); color: var(--success); }
+    .receipt { font-size: 15px; margin: 0; }
+    .receipt dt { color: var(--muted); font-size: 13px; margin-top: 8px; }
+    .receipt dd { margin: 0; font-weight: 600; word-break: break-word; }
+    .code { font-size: 22px; letter-spacing: 2px; font-weight: 700; }
+    .center { text-align: center; }
+    footer { text-align: center; margin-top: 22px; font-size: 12px; color: var(--muted); }
+    footer a { color: var(--muted); margin: 0 8px; }
+    footer .link { background: none; border: 0; color: var(--muted); font-size: 12px; cursor: pointer; text-decoration: underline; padding: 0; margin-top: 8px; }
+    [hidden] { display: none !important; }
+  </style>
+  {% if portal and portal.custom_css %}<style>{{ portal.custom_css }}</style>{% endif %}
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="logo">
+        {% if portal and portal.logo_url %}<img src="{{ portal.logo_url }}" alt="">{% else %}{{ (portal.brand_name or 'WiFi')[0]|upper }}{% endif %}
+      </div>
+      <h1>{{ (portal.brand_name if portal else 'WiFi') or 'WiFi' }}</h1>
+      <p class="sub">Choose a plan and get online in under a minute.</p>
+      {% if location_name %}<span class="venue">{{ location_name }}</span>{% endif %}
+    </header>
+
+    <div id="alert" class="notice error" role="alert" hidden></div>
+
+    <form id="buy" novalidate>
+      <section class="card">
+        <h2>1. Choose a plan</h2>
+        <div class="plans" id="plans">
+          {% for p in packages %}
+          <label class="plan{% if loop.first %} selected{% endif %}">
+            <input type="radio" name="package_id" value="{{ p.id }}"{% if loop.first %} checked{% endif %}>
+            <span class="name">{{ p.name }}</span>
+            <span class="price">{{ p.price_label }}</span>
+            {% if p.meta %}<span class="meta">{{ p.meta }}</span>{% endif %}
+          </label>
+          {% endfor %}
+          {% if not packages %}<p class="empty">No plans are available for purchase at this location right now.</p>{% endif %}
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>2. Your details</h2>
+        <label class="field first" for="email">Email address</label>
+        <input id="email" type="email" name="email" autocomplete="email" inputmode="email" placeholder="you@example.com">
+        <div class="row">
+          <div>
+            <label class="field" for="full_name">Full name (optional)</label>
+            <input id="full_name" type="text" name="full_name" autocomplete="name" placeholder="Your name">
+          </div>
+          <div>
+            <label class="field" for="phone">Phone (optional)</label>
+            <input id="phone" type="tel" name="phone" autocomplete="tel" inputmode="tel" placeholder="0801 234 5678">
+          </div>
+        </div>
+        <h2 class="pay-title">3. How would you like to pay?</h2>
+        <div class="methods">
+          <label class="method{% if not online_enabled %} off{% endif %}" id="m-card">
+            <input type="radio" name="method" value="online">
+            Pay online now
+          </label>
+          <label class="method" id="m-offline">
+            <input type="radio" name="method" value="offline">
+            Transfer, cash or POS
+          </label>
+        </div>
+        <div id="offline-extra" hidden>
+          <label class="field" for="offline_method">Payment method</label>
+          <select id="offline_method">
+            <option value="bank_transfer">Bank transfer</option>
+            <option value="cash">Cash</option>
+            <option value="pos">POS / card terminal</option>
+          </select>
+          <label class="field" for="reference_note">Payment reference (optional)</label>
+          <input id="reference_note" type="text" maxlength="120" placeholder="For example, the last 4 digits of your transfer reference">
+        </div>
+        <p class="note" id="card-note" hidden>Card payment is not available at this venue right now.</p>
+        <button class="cta" id="pay" type="submit"{% if not packages %} disabled{% endif %}>Continue</button>
+      </section>
+    </form>
+
+    <section class="card" id="done" hidden>
+      <div class="notice ok" id="done-title"></div>
+      <dl class="receipt" id="done-body"></dl>
+      <p class="note" id="done-note"></p>
+    </section>
+
+    <footer>
+      <span>{{ (portal.footer_text if portal else 'Powered by Hotspot Platform') or 'Powered by Hotspot Platform' }}</span>
+      {% if portal and (portal.terms_url or portal.privacy_url) %} <br>
+        {% if portal.terms_url %}<a href="{{ portal.terms_url }}" target="_blank" rel="noopener">Terms of Use</a>{% endif %}
+        {% if portal.privacy_url %}<a href="{{ portal.privacy_url }}" target="_blank" rel="noopener">Privacy Policy</a>{% endif %}
+      {% endif %}
+      <form id="back" action="/portal/login" method="get">
+        <input type="hidden" name="nasid" value="{{ nasid or '' }}">
+        <button class="link" type="submit">I already have a code. Go to WiFi login.</button>
+      </form>
+    </footer>
+  </div>
+  <script>
+    (function () {
+      var form = document.getElementById('buy');
+      var nasid = {{ (nasid or '')|tojson }};
+      var onlineEnabled = {{ 'true' if online_enabled else 'false' }};
+      if (!form) { handleReturn(); return; }
+
+      var email = document.getElementById('email');
+      var payBtn = document.getElementById('pay');
+      var card = document.getElementById('m-card');
+      var offline = document.getElementById('m-offline');
+      var extra = document.getElementById('offline-extra');
+      var cardNote = document.getElementById('card-note');
+
+      function text(el, value) { el.textContent = value == null ? '' : String(value); }
+      function show(id, on) { document.getElementById(id).hidden = !on; }
+      function alertBox(message) {
+        var box = document.getElementById('alert');
+        text(box, message);
+        box.hidden = !message;
+        if (message) { box.scrollIntoView(); }
+      }
+      function busy(on, label) {
+        payBtn.disabled = on;
+        payBtn.textContent = on ? (label || 'Please wait...') : 'Continue';
+      }
+      function method() {
+        var picked = form.querySelector('input[name=method]:checked');
+        return picked ? picked.value : 'offline';
+      }
+      function paint() {
+        var isOffline = method() === 'offline';
+        extra.hidden = !isOffline;
+        card.classList.toggle('selected', !isOffline);
+        offline.classList.toggle('selected', isOffline);
+      }
+      function setMethod(value) {
+        var box = form.querySelector('input[name=method][value=' + value + ']');
+        if (box) { box.checked = true; }
+        paint();
+      }
+
+      function detail(label, value, className) {
+        var dt = document.createElement('dt');
+        var dd = document.createElement('dd');
+        text(dt, label);
+        text(dd, value);
+        if (className) { dd.className = className; }
+        return [dt, dd];
+      }
+      function done(title, rows, note) {
+        form.hidden = true;
+        show('done', true);
+        text(document.getElementById('done-title'), title);
+        var body = document.getElementById('done-body');
+        body.innerHTML = '';
+        rows.forEach(function (row) { body.appendChild(row[0]); body.appendChild(row[1]); });
+        text(document.getElementById('done-note'), note || '');
+        document.getElementById('done').scrollIntoView();
+      }
+      function fail(message) {
+        busy(false);
+        alertBox(message || 'That did not go through. Please try again.');
+      }
+      function call(url, body) {
+        return fetch(url, {
+          method: body ? 'POST' : 'GET',
+          headers: { 'Content-Type': 'application/json' },
+          body: body ? JSON.stringify(body) : undefined
+        }).then(function (response) {
+          return response.json().catch(function () { return {}; }).then(function (data) {
+            return { ok: response.ok, data: data };
+          });
+        });
+      }
+
+      function startOffline(plan) {
+        busy(true, 'Sending request...');
+        call('/api/portal/purchase/offline-request', {
+          package_id: plan,
+          nasid: nasid,
+          email: email.value.trim(),
+          full_name: document.getElementById('full_name').value.trim() || null,
+          phone: document.getElementById('phone').value.trim() || null,
+          method: document.getElementById('offline_method').value,
+          reference_note: document.getElementById('reference_note').value.trim() || null
+        }).then(function (result) {
+          if (!result.ok || !result.data || !result.data.invoice_number) {
+            fail(result.data && result.data.detail);
+            return;
+          }
+          var d = result.data;
+          done('Request received. Pay, then show this reference to the hotspot operator.', [
+            detail('Reference', d.invoice_number, 'code'),
+            detail('Plan', d.package),
+            detail('Amount', d.amount + ' ' + d.currency)
+          ], 'The operator confirms your payment and activates your access.');
+        }).catch(function () { fail('Network problem. Check your connection and try again.'); });
+      }
+
+      function startOnline(plan) {
+        busy(true, 'Opening secure payment...');
+        call('/api/portal/purchase/initialize', {
+          package_id: plan,
+          email: email.value.trim(),
+          nasid: nasid,
+          callback_url: window.location.origin + '/portal/buy?nasid=' + encodeURIComponent(nasid)
+        }).then(function (result) {
+          var d = result.data || {};
+          if (result.ok && d.authorization_url) {
+            window.location.assign(d.authorization_url);
+            return;
+          }
+          if (result.data && result.data.detail) { alertBox(result.data.detail); }
+          setMethod('offline');
+          busy(false);
+        }).catch(function () { fail('Network problem. Check your connection and try again.'); });
+      }
+
+      function handleReturn() {
+        var query = new URLSearchParams(window.location.search);
+        var reference = query.get('reference') || query.get('trxref');
+        if (!reference) { return; }
+        var resultBox = document.getElementById('done');
+        show('done', true);
+        text(document.getElementById('done-title'), 'Confirming your payment...');
+        resultBox.scrollIntoView();
+        fetch('/api/portal/purchase/verify/' + encodeURIComponent(reference))
+          .then(function (response) { return response.json().catch(function () { return {}; }); })
+          .then(function (d) {
+            var body = document.getElementById('done-body');
+            body.innerHTML = '';
+            if (d && d.status === 'success' && d.voucher_code) {
+              text(document.getElementById('done-title'), 'Payment confirmed. Your WiFi access is ready.');
+              body.appendChild(detail('Your access code', d.voucher_code, 'code')[0]);
+              body.appendChild(detail('Your access code', d.voucher_code, 'code')[1]);
+              text(document.getElementById('done-note'), '');
+            } else if (d && d.status === 'success') {
+              text(document.getElementById('done-title'), 'Payment received.');
+              text(document.getElementById('done-note'), d.detail || 'Your access will be activated shortly.');
+            } else {
+              text(document.getElementById('done-title'), 'Payment was not completed.');
+              text(document.getElementById('done-note'), 'If you already paid, wait a minute and reload this page. Reference: ' + reference);
+            }
+          })
+          .catch(function () { text(document.getElementById('done-title'), 'Could not confirm the payment. Reload this page to try again.'); });
+      }
+
+      form.addEventListener('change', function (event) {
+        if (event.target.name === 'method') { paint(); }
+        if (event.target.name === 'package_id') {
+          Array.prototype.forEach.call(form.querySelectorAll('.plan'), function (label) {
+            var box = label.querySelector('input');
+            label.classList.toggle('selected', box && box.checked);
+          });
+        }
+      });
+      form.addEventListener('submit', function (event) {
+        event.preventDefault();
+        alertBox('');
+        var plan = form.querySelector('input[name=package_id]:checked');
+        var address = email.value.trim();
+        if (!plan) { alertBox('Please choose a plan.'); return; }
+        if (!address || address.indexOf('@') < 1) {
+          alertBox('Please enter your email address.');
+          email.focus();
+          return;
+        }
+        if (method() === 'online' && onlineEnabled) { startOnline(plan.value); } else { startOffline(plan.value); }
+      });
+
+      if (!onlineEnabled) {
+        cardNote.hidden = false;
+        card.style.pointerEvents = 'none';
+      }
+      setMethod(onlineEnabled ? 'online' : 'offline');
+    })();
+  </script>
+</body>
+</html>

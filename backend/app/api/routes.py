@@ -3559,6 +3559,117 @@ async def portal_offline_request(
             "message": "Complete the payment, then show this reference to the hotspot operator for activation."}
 
 
+def _portal_price_label(price, currency):
+    """Short, readable price for the guest page, e.g. "NGN 1,250.50" or "NGN 500"."""
+    from decimal import Decimal
+    try:
+        value = Decimal(str(price))
+    except Exception:
+        return "%s %s" % (currency, price)
+    whole = value == value.to_integral_value()
+    shown = "{:,.0f}".format(value) if whole else "{:,.2f}".format(value)
+    return ("%s %s" % (currency, shown)).strip()
+
+
+def _portal_package_meta(row):
+    """Human description of a package's limits: time and/or data, e.g. "1 hour - 500 MB"."""
+    parts = []
+    try:
+        seconds = int(row.get("session_timeout") or 0)
+    except Exception:
+        seconds = 0
+    if seconds >= 86400 and seconds % 86400 == 0:
+        parts.append("%d day%s" % (seconds // 86400, "" if seconds // 86400 == 1 else "s"))
+    elif seconds >= 3600 and seconds % 3600 == 0:
+        parts.append("%d hour%s" % (seconds // 3600, "" if seconds // 3600 == 1 else "s"))
+    elif seconds:
+        parts.append("%d minute%s" % (max(1, seconds // 60), ""))
+    try:
+        limit = int(row.get("data_limit") or 0)
+    except Exception:
+        limit = 0
+    if limit:
+        gb = limit / float(1024 ** 3)
+        if gb >= 1:
+            parts.append("%s GB" % ("%g" % gb))
+        else:
+            parts.append("%d MB" % (limit // (1024 ** 2)))
+    return " \u00b7 ".join(parts)
+
+
+@portal_router.get("/buy")
+async def portal_buy_page(
+    request: Request,
+    nasid: Optional[str] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Public guest purchase page: choose a plan, pay online or request an offline payment."""
+    portal_settings = {
+        "brand_name": "WiFi",
+        "logo_url": None,
+        "primary_color": "#2563eb",
+        "accent_color": "#0f172a",
+        "footer_text": "Powered by Hotspot Platform",
+        "terms_url": None,
+        "privacy_url": None,
+        "custom_css": "",
+    }
+    location_name = None
+    tenant_name = None
+    row = None
+    if nasid:
+        result = await db.execute(sql_text(
+            """
+            SELECT n.id AS nas_id, n.name AS nas_name, n.location AS location_id,
+                   n.tenant_id AS tenant_id,
+                   t.company_name AS tenant_company_name,
+                   l.name AS location_name,
+                   l.portal_settings AS portal_settings
+            FROM nas n
+            LEFT JOIN tenants t ON t.id = n.tenant_id
+            LEFT JOIN locations l ON CAST(l.id AS text) = n.location
+            WHERE CAST(n.id AS text) = :nasid
+            LIMIT 1
+            """
+        ), {"nasid": nasid})
+        row = result.mappings().first()
+        if row:
+            if row.get("portal_settings"):
+                portal_settings.update(row["portal_settings"])
+            location_name = row.get("location_name")
+            tenant_name = row.get("tenant_company_name")
+            if tenant_name and portal_settings.get("brand_name") in (None, "", "WiFi", "Hotspot WiFi"):
+                portal_settings["brand_name"] = tenant_name
+    packages = []
+    if row:
+        rows = (await db.execute(sql_text(
+            """
+            SELECT id, name, price, currency, session_timeout, data_limit
+            FROM hotspot_packages
+            WHERE tenant_id = CAST(:tid AS uuid) AND is_active = true
+              AND is_public = true AND deleted_at IS NULL
+              AND price IS NOT NULL AND price > 0
+            ORDER BY sort_order ASC, price ASC
+            """
+        ), {"tid": str(row["tenant_id"])})).mappings().all()
+        packages = [{
+            "id": str(r["id"]),
+            "name": r["name"],
+            "price_label": _portal_price_label(r["price"], r["currency"]),
+            "meta": _portal_package_meta(r),
+        } for r in rows]
+    page_title = "%s - Buy WiFi access" % (portal_settings.get("brand_name") or "WiFi")
+    return templates.TemplateResponse("portal/buy.html", {
+        "request": request,
+        "nasid": nasid,
+        "portal": portal_settings,
+        "location_name": location_name,
+        "tenant_name": tenant_name,
+        "packages": packages,
+        "online_enabled": bool(PaystackService.is_configured()),
+        "page_title": page_title,
+    })
+
 async def _fulfill_portal_offline_purchase(db, *, invoice, request):
     """Shared fulfillment for an approved portal offline purchase: issue voucher,
     pre-provision RADIUS. Caller has verified status == pending_review."""

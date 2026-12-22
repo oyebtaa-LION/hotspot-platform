@@ -38,6 +38,35 @@ from app.services.voucher_service import VoucherService
 from app.services.mikrotik_service import MikroTikService
 from app.services.billing_service import BillingService
 from app.services.paystack_service import PaystackService, PaystackError
+
+
+# --- Router API password encryption at rest (Fernet; key derived from SECRET_KEY) ---
+# Stored values are prefixed "enc:v1:" so old plaintext values can be told apart from encrypted ones.
+_NAS_ENC_PREFIX = "enc:v1:"
+
+def _nas_fernet():
+    import base64, hashlib
+    from cryptography.fernet import Fernet
+    key = base64.urlsafe_b64encode(
+        hashlib.sha256((settings.SECRET_KEY + "|hotspot-nas-api-password|v1").encode()).digest()
+    )
+    return Fernet(key)
+
+def _nas_encrypt_password(value):
+    """Encrypt a router API password for storage. Returns None when nothing is given."""
+    if not value:
+        return None
+    if value.startswith(_NAS_ENC_PREFIX):
+        return value
+    return _NAS_ENC_PREFIX + _nas_fernet().encrypt(value.encode()).decode()
+
+def _nas_decrypt_password(value):
+    """Return the plaintext of a stored router API password (legacy plaintext passes through)."""
+    if not value:
+        return None
+    if value.startswith(_NAS_ENC_PREFIX):
+        return _nas_fernet().decrypt(value[len(_NAS_ENC_PREFIX):].encode()).decode()
+    return value
 from app.services.radius_provisioning import (
     provision_radius_user, deprovision_radius_user, build_reply_attributes,
 )
@@ -1811,7 +1840,7 @@ async def create_router(
         "location": str(router_data.location_id) if router_data.location_id else None,
         "is_active": True,
         "api_username": router_data.mikrotik_api_user,
-        "api_password": router_data.mikrotik_api_pass,
+        "api_password": _nas_encrypt_password(router_data.mikrotik_api_pass),
         "api_port": router_data.mikrotik_api_port,
         "api_use_ssl": router_data.mikrotik_use_ssl,
         "created_at": now,
@@ -1953,7 +1982,7 @@ async def update_router(
         "location": str(merged.get("location_id")) if merged.get("location_id") else None,
         "is_active": merged.get("is_active", True),
         "api_username": merged.get("mikrotik_api_user"),
-        "api_password": payload.get("mikrotik_api_pass"),
+        "api_password": _nas_encrypt_password(payload.get("mikrotik_api_pass")),
         "api_port": merged.get("mikrotik_api_port"),
         "api_use_ssl": merged.get("mikrotik_use_ssl", False),
         "updated_at": now,

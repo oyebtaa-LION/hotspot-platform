@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="{{ (portal.default_language if portal else 'en') or 'en' }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ (portal.brand_name if portal else 'Hotspot WiFi') }}{% if location_name %} - {{ location_name }}{% endif %}</title>
+  <style>
+    :root {
+      --primary: {{ (portal.primary_color if portal else '#2563eb') or '#2563eb' }};
+      --accent: {{ (portal.accent_color if portal else '#0f172a') or '#0f172a' }};
+      --surface: rgba(255,255,255,0.92);
+      --text: #0f172a;
+      --muted: #475569;
+      --border: rgba(15,23,42,0.12);
+      --success: #16a34a;
+      --radius: 18px;
+      --shadow: 0 20px 50px rgba(15,23,42,0.18);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: var(--text);
+      background:
+        linear-gradient(135deg, rgba(15,23,42,0.65), rgba(37,99,235,0.45)),
+        url('{{ portal.background_url if portal and portal.background_url else '' }}') center/cover no-repeat,
+        linear-gradient(135deg, #0f172a, #1d4ed8);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .shell {
+      width: min(1100px, 100%);
+      display: grid;
+      grid-template-columns: 1.1fr 0.9fr;
+      gap: 24px;
+      align-items: stretch;
+    }
+    .hero, .card {
+      border-radius: var(--radius);
+      overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+    .hero {
+      background: rgba(15,23,42,0.62);
+      backdrop-filter: blur(8px);
+      padding: 42px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-height: 620px;
+      color: white;
+    }
+    .logo {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+    .logo img {
+      max-height: 54px;
+      max-width: 180px;
+      object-fit: contain;
+      display: block;
+      border-radius: 10px;
+      background: rgba(255,255,255,0.06);
+      padding: 4px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: rgba(255,255,255,0.12);
+      border: 1px solid rgba(255,255,255,0.18);
+      font-size: 13px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      font-size: clamp(2rem, 4vw, 3.4rem);
+      line-height: 1.08;
+      margin: 0 0 14px;
+      letter-spacing: -0.02em;
+    }
+    .hero p {
+      color: rgba(255,255,255,0.85);
+      font-size: 1.05rem;
+      max-width: 44ch;
+      margin: 0 0 18px;
+    }
+    .features {
+      display: grid;
+      gap: 12px;
+      margin-top: 26px;
+    }
+    .feature {
+      padding: 14px 16px;
+      border-radius: 14px;
+      background: rgba(255,255,255,0.08);
+      border: 1px solid rgba(255,255,255,0.12);
+      font-size: 14px;
+    }
+    .card {
+      background: var(--surface);
+      backdrop-filter: blur(12px);
+      padding: 34px;
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+    .eyebrow {
+      color: var(--primary);
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      font-size: 12px;
+      margin-bottom: 12px;
+    }
+    .card h2 {
+      margin: 0 0 8px;
+      font-size: 1.9rem;
+      color: var(--accent);
+    }
+    .sub {
+      color: var(--muted);
+      margin-bottom: 24px;
+      line-height: 1.5;
+    }
+    form {
+      display: grid;
+      gap: 16px;
+    }
+    label {
+      display: grid;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--accent);
+    }
+    input, select {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      font-size: 15px;
+      background: white;
+      color: var(--text);
+    }
+    input:focus, select:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 4px rgba(37,99,235,0.14);
+    }
+    .cta {
+      margin-top: 4px;
+      border: none;
+      border-radius: 14px;
+      padding: 15px 18px;
+      background: var(--primary);
+      color: white;
+      font-size: 16px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform .18s ease, box-shadow .18s ease, opacity .18s ease;
+      box-shadow: 0 14px 30px rgba(37,99,235,0.25);
+    }
+    .cta:hover { transform: translateY(-1px); }
+    .meta {
+      margin-top: 20px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .links {
+      margin-top: 18px;
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 13px;
+    }
+    .links a {
+      color: var(--primary);
+      text-decoration: none;
+      font-weight: 600;
+    }
+    .social {
+      margin-top: 16px;
+      display: grid;
+      gap: 10px;
+    }
+    .social button {
+      border: 1px solid var(--border);
+      background: white;
+      border-radius: 14px;
+      padding: 12px 14px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .survey {
+      margin-top: 22px;
+      padding: 14px;
+      border-radius: 14px;
+      background: rgba(37,99,235,0.06);
+      border: 1px solid rgba(37,99,235,0.12);
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .footer {
+      margin-top: 26px;
+      color: rgba(255,255,255,0.72);
+      font-size: 13px;
+    }
+    @media (max-width: 900px) {
+      .shell { grid-template-columns: 1fr; }
+      .hero { min-height: auto; }
+      .card { padding: 26px; }
+    }
+    {{ portal.custom_css if portal and portal.custom_css else '' }}
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <section class="hero">
+      <div>
+        <div class="logo">
+          {% if portal and portal.logo_url %}
+            <img src="{{ portal.logo_url }}" alt="{{ portal.brand_name or 'WiFi logo' }}">
+          {% endif %}
+          <div>
+            <div class="badge">{{ location_name or tenant_name or 'Guest WiFi' }}</div>
+            <h1>{{ (portal.headline if portal else 'Connect to WiFi') or 'Connect to WiFi' }}</h1>
+            <p>{{ (portal.subheadline if portal else 'Enter your voucher or account credentials to continue') or 'Enter your voucher or account credentials to continue' }}</p>
+          </div>
+        </div>
+
+        <div class="features">
+          <div class="feature">⚡ Voucher, account, or package-based access control</div>
+          <div class="feature">📶 Fair-use bandwidth and session policy enforcement</div>
+          <div class="feature">📊 Real-time hotspot analytics and usage visibility</div>
+        </div>
+      </div>
+
+      <div class="footer">
+        {{ (portal.footer_text if portal else 'Powered by Hotspot Platform') or 'Powered by Hotspot Platform' }}
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="eyebrow">{{ (portal.theme if portal else 'default')|upper }} theme</div>
+      <h2>{{ (portal.brand_name if portal else 'Hotspot WiFi') or 'Hotspot WiFi' }}</h2>
+      <div class="sub">
+        {% if ssid %}SSID: <strong>{{ ssid }}</strong>{% else %}Secure guest access portal{% endif %}
+      </div>
+
+      <form method="post">
+        <label>
+          Voucher code or username
+          <input name="username" required autocomplete="username" placeholder="Enter voucher or username">
+        </label>
+
+        <label>
+          Password
+          <input type="password" name="password" required autocomplete="current-password" placeholder="Enter password">
+        </label>
+
+        <input type="hidden" name="nasid" value="{{ nasid or '' }}">
+        <input type="hidden" name="redirect" value="{{ redirect or '' }}">
+
+        <button class="cta" type="submit">{{ (portal.button_text if portal else 'Connect') or 'Connect' }}</button>
+      </form>
+
+      {% if portal and portal.show_social_login and portal.social_providers %}
+      <div class="social">
+        {% for provider in portal.social_providers %}
+          <button type="button">Continue with {{ provider|title }}</button>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      {% if portal and (portal.show_survey or portal.survey_enabled) %}
+      <div class="survey">
+        <strong>{{ portal.survey_title or 'Help us improve your stay' }}</strong><br>
+        Optional guest feedback or satisfaction survey can be displayed here.
+      </div>
+      {% endif %}
+
+      <div class="meta">
+        {% if mac %}<span>Device: {{ mac }}</span>{% endif %}
+        {% if location_name %}<span>Location: {{ location_name }}</span>{% endif %}
+      </div>
+
+      <div class="links">
+        {% if portal and portal.terms_url %}<a href="{{ portal.terms_url }}" target="_blank" rel="noopener">Terms of Use</a>{% endif %}
+        {% if portal and portal.privacy_url %}<a href="{{ portal.privacy_url }}" target="_blank" rel="noopener">Privacy Policy</a>{% endif %}
+      </div>
+    </section>
+  </div>
+</body>
+</html>

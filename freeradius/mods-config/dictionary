@@ -1,0 +1,22 @@
+#
+# Local dictionary file for hotspot platform
+# Counter attributes for sqlcounter module
+#
+
+# These are local attributes (not sent in RADIUS packets)
+# Attribute numbers between 3000-4000
+
+ATTRIBUTE	Daily-Session-Time		3000	integer64
+ATTRIBUTE	Weekly-Session-Time		3001	integer64
+ATTRIBUTE	Monthly-Session-Time		3002	integer64
+ATTRIBUTE	Forever-Session-Time		3003	integer64
+ATTRIBUTE	Max-All-Session-Time		3004	integer64
+ATTRIBUTE	Expire-After-Initial-Login	3005	integer64
+
+# Check attributes
+ATTRIBUTE	Max-Daily-Session		3010	integer64
+ATTRIBUTE	Max-Weekly-Session		3011	integer64
+ATTRIBUTE	Max-Monthly-Session		3012	integer64
+ATTRIBUTE	Max-Forever-Session		3013	integer64
+ATTRIBUTE	Max-All-Session		3014	integer64
+ATTRIBUTE	Expire-After		3015	integer64

@@ -1,0 +1,172 @@
+# =============================================================================
+# FREERADIUS SQL MODULE CONFIGURATION - FIXED FOR DEPLOYED SCHEMA
+# Multi-Tenant PostgreSQL - /etc/freeradius/3.0/mods-available/sql
+# =============================================================================
+
+sql {
+    driver = "rlm_sql_postgresql"
+    
+    # Database connection - use environment variables
+    server = "127.0.0.1"
+    port = 5433
+    login = "${env.POSTGRES_USER:-hotspot}"
+    password = "${env.POSTGRES_PASSWORD}"
+    radius_db = "${env.POSTGRES_DB:-hotspot}"
+    
+    # Connection pooling (critical for RADIUS performance)
+    pool {
+        start = 5
+        min = 5
+        max = 32
+        spare = 10
+        uses = 0
+        retry_delay = 30
+        lifetime = 0
+        idle_timeout = 60
+    }
+    
+    # Query configuration
+    query_file = "${modconfdir}/sql/main/postgresql/queries.conf"
+    
+    # Custom queries for multi-tenant
+    # These override the defaults in queries.conf
+    
+    # Tenant resolution - maps NAS IP to tenant_id
+    # Called once per request before authorize
+    # FIXED: nasname -> ip_address, name for identifier
+    get_tenant_id_query = "\
+        SELECT tenant_id \
+        FROM nas \
+        WHERE ip_address = '%{NAS-IP-Address}' \
+           OR name = '%{NAS-Identifier}' \
+        LIMIT 1"
+    
+    # Dynamic clients (NAS devices loaded from SQL)
+    read_clients = no
+    client_table = "nas"
+    # FIXED: nasname -> ip_address, type -> nas_type
+    client_query = "\
+        SELECT id, ip_address as nasname, name as shortname, secret, nas_type as type, tenant_id \
+        FROM nas \
+        WHERE ip_address = '%{NAS-IP-Address}' \
+           OR name = '%{NAS-Identifier}' \
+        LIMIT 1"
+    
+    # Group membership
+    group_attribute = "SQL-Group"
+    group_query = "\
+        SELECT groupname \
+        FROM radusergroup \
+        WHERE username = '%{SQL-User-Name}' \
+          AND tenant_id = '%{SQL-Tenant-ID}' \
+        ORDER BY priority"
+    
+    # Accounting - use queries from queries.conf
+    accounting_table = "radacct"
+    accounting_start_query = ""
+    accounting_stop_query = ""
+    accounting_update_query = ""
+    accounting_on_query = ""
+    accounting_off_query = ""
+    accounting_stale_query = ""
+    
+    # Post-auth logging
+    postauth_table = "radpostauth"
+    postauth_query = ""
+    
+    # Simultaneous use
+    simul_count_query = ""
+    
+    # Safe characters for SQL interpolation
+    safe_characters = "@abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_: /"
+    
+    # Read clients from SQL on startup and HUP
+    read_clients = no
+    
+    # Delete stale sessions on startup
+    delete_stale_sessions = yes
+    
+    # Pool settings
+    pool {
+        start = 5
+        min = 5
+        max = 32
+        spare = 10
+        uses = 0
+        retry_delay = 30
+        lifetime = 0
+        idle_timeout = 60
+    }
+}
+
+# =============================================================================
+# SQL COUNTER MODULES (for daily/weekly/monthly limits)
+# /etc/freeradius/3.0/mods-available/sqlcounter
+# =============================================================================
+
+sqlcounter daily {
+    sql_module_instance = "sql"
+    counter_name = "Daily-Session-Time"
+    check_name = "Max-Daily-Session"
+    reply_name = "Session-Timeout"
+    key = "User-Name"
+    reset = "daily"
+    query = "SELECT COALESCE(SUM(acctsessiontime),0) FROM radacct WHERE username='%{%k}' AND tenant_id='%{SQL-Tenant-ID}' AND acctstarttime >= CURRENT_DATE"
+}
+
+sqlcounter weekly {
+    sql_module_instance = "sql"
+    counter_name = "Weekly-Session-Time"
+    check_name = "Max-Weekly-Session"
+    reply_name = "Session-Timeout"
+    key = "User-Name"
+    reset = "weekly"
+    query = "SELECT COALESCE(SUM(acctsessiontime),0) FROM radacct WHERE username='%{%k}' AND tenant_id='%{SQL-Tenant-ID}' AND acctstarttime >= DATE_TRUNC('week', NOW())"
+}
+
+sqlcounter monthly {
+    sql_module_instance = "sql"
+    counter_name = "Monthly-Session-Time"
+    check_name = "Max-Monthly-Session"
+    reply_name = "Session-Timeout"
+    key = "User-Name"
+    reset = "monthly"
+    query = "SELECT COALESCE(SUM(acctsessiontime),0) FROM radacct WHERE username='%{%k}' AND tenant_id='%{SQL-Tenant-ID}' AND acctstarttime >= DATE_TRUNC('month', NOW())"
+}
+
+sqlcounter daily_volume {
+    sql_module_instance = "sql"
+    counter_name = "Daily-Volume"
+    check_name = "Max-Daily-Volume"
+    reply_name = "Session-Timeout"
+    key = "User-Name"
+    reset = "daily"
+    query = "SELECT COALESCE(SUM(acctinputoctets + acctoutputoctets),0) FROM radacct WHERE username='%{%k}' AND tenant_id='%{SQL-Tenant-ID}' AND acctstarttime >= CURRENT_DATE"
+}
+
+sqlcounter monthly_volume {
+    sql_module_instance = "sql"
+    counter_name = "Monthly-Volume"
+    check_name = "Max-Monthly-Volume"
+    reply_name = "Session-Timeout"
+    key = "User-Name"
+    reset = "monthly"
+    query = "SELECT COALESCE(SUM(acctinputoctets + acctoutputoctets),0) FROM radacct WHERE username='%{%k}' AND tenant_id='%{SQL-Tenant-ID}' AND acctstarttime >= DATE_TRUNC('month', NOW())"
+}
+
+# =============================================================================
+# SIMULTANEOUS USE MODULE
+# /etc/freeradius/3.0/mods-available/simultaneous
+# =============================================================================
+
+simultaneous {
+    sql_module_instance = "sql"
+    check_name = "Simultaneous-Use"
+    reply_name = "Session-Timeout"
+    query = "\
+        SELECT COUNT(*) \
+        FROM radacct \
+        WHERE username = '%{SQL-User-Name}' \
+          AND tenant_id = '%{SQL-Tenant-ID}' \
+          AND acctstoptime IS NULL"
+}

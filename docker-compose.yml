@@ -1,0 +1,756 @@
+version: '3.8'
+
+# =============================================================================
+# HOTSPOT PLATFORM - PRODUCTION DOCKER COMPOSE (MONITOR-AGENT SERVER)
+# Multi-tenant Cloud Hotspot Management Platform
+# DEPLOYED ON: monitor-agent@109.169.41.12
+# NON-CONFLICTING PORTS TO AVOID INTERFERENCE WITH EXISTING SERVICES:
+#   - Existing Apache (CWP) on host 80/443 → We use 8080/8443
+#   - Existing PostgreSQL on 127.0.0.1:5432 → We use 127.0.0.1:5433
+#   - Existing Redis (none) → We use 127.0.0.1:6380
+#   - FreeRADIUS 1812/1813/3799 UDP → FREE, we use them
+# =============================================================================
+
+services:
+  # ---------------------------------------------------------------------------
+  # POSTGRESQL - Primary Database (port 5433 to avoid conflict with existing PG on 5432)
+  # ---------------------------------------------------------------------------
+  postgresql:
+    image: postgres:16-alpine
+    container_name: hotspot-postgresql
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-hotspot}
+      POSTGRES_USER: ${POSTGRES_USER:-hotspot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=trust"
+      # Performance tuning
+      POSTGRES_SHARED_BUFFERS: ${POSTGRES_SHARED_BUFFERS:-256MB}
+      POSTGRES_EFFECTIVE_CACHE_SIZE: ${POSTGRES_EFFECTIVE_CACHE_SIZE:-1GB}
+      POSTGRES_WORK_MEM: ${POSTGRES_WORK_MEM:-16MB}
+      POSTGRES_MAINTENANCE_WORK_MEM: ${POSTGRES_MAINTENANCE_WORK_MEM:-128MB}
+      POSTGRES_MAX_CONNECTIONS: ${POSTGRES_MAX_CONNECTIONS:-200}
+    volumes:
+      - postgresql_data:/var/lib/postgresql/data
+      - ./init-db:/docker-entrypoint-initdb.d:ro
+    command: >
+      postgres
+      -c shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}
+      -c effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-1GB}
+      -c work_mem=${POSTGRES_WORK_MEM:-16MB}
+      -c maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-128MB}
+      -c max_connections=${POSTGRES_MAX_CONNECTIONS:-200}
+      -c wal_level=logical
+      -c max_wal_senders=10
+      -c max_replication_slots=10
+      -c log_statement=ddl
+      -c log_min_duration_statement=1000
+      -c timezone=UTC
+    ports:
+      - "127.0.0.1:5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-hotspot} -d ${POSTGRES_DB:-hotspot}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - hotspot-internal
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+        reservations:
+          cpus: '1'
+          memory: 1G
+
+  # ---------------------------------------------------------------------------
+  # REDIS - Cache, Sessions, Rate Limiting, Celery Broker (port 6380)
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: hotspot-redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      --appendonly yes
+      --requirepass ${REDIS_PASSWORD}
+      --maxmemory 512mb
+      --maxmemory-policy allkeys-lru
+      --save 900 1
+      --save 300 10
+      --save 60 10000
+      --tcp-keepalive 60
+      --timeout 300
+    volumes:
+      - redis_data:/data
+    ports:
+      - "127.0.0.1:6380:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks:
+      - hotspot-internal
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 1G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+
+  # ---------------------------------------------------------------------------
+  # FREERADIUS - AAA Server (PostgreSQL-backed, Multi-tenant)
+  # Ports 1812/1813/3799 UDP are FREE on host
+  # ---------------------------------------------------------------------------
+  freeradius:
+    build:
+      context: ./freeradius
+      dockerfile: Dockerfile
+    image: hotspot-platform-freeradius
+    container_name: hotspot-freeradius
+    restart: unless-stopped
+    environment:
+      # Host networking avoids the known-broken Docker bridge; PostgreSQL remains loopback-only.
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: 5433
+      POSTGRES_DB: ${POSTGRES_DB:-hotspot}
+      POSTGRES_USER: ${POSTGRES_USER:-hotspot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+
+      # FreeRADIUS SQL
+      SQL_DRIVER: rlm_sql_postgresql
+      SQL_DIALECT: postgresql
+
+      # RADIUS Secrets (override in production!)
+      RADIUS_SECRET: ${RADIUS_SECRET:-testing123}
+      COA_SECRET: ${COA_SECRET:-coa_secret}
+
+      # Logging
+      FREERADIUS_LOG_LEVEL: ${FREERADIUS_LOG_LEVEL:-info}
+      FREERADIUS_LOG_DESTINATION: stdout
+
+      # Performance
+      MAX_REQUEST_TIME: 30
+      MAX_REQUESTS: 1024
+      CLEANUP_DELAY: 5
+
+      # Thread pool
+      THREAD_POOL_START_SERVERS: 10
+      THREAD_POOL_MAX_SERVERS: 100
+      THREAD_POOL_MIN_SPARE_SERVERS: 5
+      THREAD_POOL_MAX_SPARE_SERVERS: 20
+    volumes:
+      - freeradius_logs:/var/log/freeradius
+    # Host networking binds the standard UDP RADIUS ports directly.
+    network_mode: host
+    depends_on:
+      postgresql:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck-radius"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 1G
+        reservations:
+          cpus: '0.5'
+          memory: 256M
+
+  # ---------------------------------------------------------------------------
+  # BACKEND - FastAPI Application (Superadmin + Tenant APIs)
+  # ---------------------------------------------------------------------------
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production
+    container_name: hotspot-backend
+    restart: unless-stopped
+    command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000", "--workers", "4"]
+    environment:
+      # Application
+      ENVIRONMENT: production
+      DEBUG: "false"
+      APP_NAME: "Hotspot Platform API"
+      APP_VERSION: ${APP_VERSION:-1.0.0}
+
+      # Database (internal Docker port 5432)
+      DATABASE_HOST: 127.0.0.1
+      DATABASE_PORT: 5433
+      DATABASE_USER: ${POSTGRES_USER:-hotspot}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD}
+      DATABASE_NAME: ${POSTGRES_DB:-hotspot}
+      DATABASE_POOL_SIZE: 20
+      DATABASE_MAX_OVERFLOW: 10
+
+      # Redis (internal Docker port 6379)
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6380
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DB: 0
+      REDIS_MAX_CONNECTIONS: 50
+
+      # Security
+      SECRET_KEY: ${SECRET_KEY}
+      ALGORITHM: HS256
+      ACCESS_TOKEN_EXPIRE_MINUTES: 30
+      REFRESH_TOKEN_EXPIRE_DAYS: 30
+      BCRYPT_ROUNDS: 12
+
+      # CORS
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://admin.hotspot-platform.com,https://portal.hotspot-platform.com}
+
+      # FreeRADIUS (internal Docker network)
+      RADIUS_HOST: 127.0.0.1
+      RADIUS_AUTH_PORT: 1812
+      RADIUS_ACCT_PORT: 1813
+      RADIUS_COA_PORT: 3799
+      RADIUS_SECRET: ${RADIUS_SECRET:-testing123}
+      RADIUS_COA_SECRET: ${COA_SECRET:-coa_secret}
+      RADIUS_TIMEOUT: 5
+      RADIUS_RETRIES: 3
+
+      # MikroTik
+      MIKROTIK_API_PORT: 8728
+      MIKROTIK_API_SSL_PORT: 8729
+      MIKROTIK_API_TIMEOUT: 10
+      MIKROTIK_USE_SSL: "true"
+      MIKROTIK_VERIFY_SSL: "false"
+
+      # Payment Providers
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      PADDLE_VENDOR_ID: ${PADDLE_VENDOR_ID:-}
+      PADDLE_API_KEY: ${PADDLE_API_KEY:-}
+      PADDLE_WEBHOOK_SECRET: ${PADDLE_WEBHOOK_SECRET:-}
+      PADDLE_ENVIRONMENT: production
+      PAYSTACK_SECRET_KEY: ${PAYSTACK_SECRET_KEY:-}
+      PAYSTACK_PUBLIC_KEY: ${PAYSTACK_PUBLIC_KEY:-}
+      PAYSTACK_BASE_URL: ${PAYSTACK_BASE_URL:-https://api.paystack.co}
+      PAYSTACK_DEFAULT_CURRENCY: ${PAYSTACK_DEFAULT_CURRENCY:-NGN}
+      PAYSTACK_CALLBACK_URL: ${PAYSTACK_CALLBACK_URL:-}
+      PAYPAL_CLIENT_ID: ${PAYPAL_CLIENT_ID:-}
+      PAYPAL_CLIENT_SECRET: ${PAYPAL_CLIENT_SECRET:-}
+      PAYPAL_WEBHOOK_ID: ${PAYPAL_WEBHOOK_ID:-}
+      PAYPAL_BASE_URL: ${PAYPAL_BASE_URL:-https://api-m.sandbox.paypal.com}
+      PAYPAL_RETURN_URL: ${PAYPAL_RETURN_URL:-}
+      PAYPAL_CANCEL_URL: ${PAYPAL_CANCEL_URL:-}
+
+      # Email
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_TLS: "true"
+      EMAIL_FROM: ${EMAIL_FROM:-noreply@hotspot-platform.com}
+      EMAIL_FROM_NAME: ${EMAIL_FROM_NAME:-Hotspot Platform}
+
+      # Storage
+      STORAGE_TYPE: ${STORAGE_TYPE:-local}
+      STORAGE_LOCAL_PATH: /app/storage
+      STORAGE_S3_ENDPOINT: ${STORAGE_S3_ENDPOINT:-}
+      STORAGE_S3_BUCKET: ${STORAGE_S3_BUCKET:-}
+      STORAGE_S3_ACCESS_KEY: ${STORAGE_S3_ACCESS_KEY:-}
+      STORAGE_S3_SECRET_KEY: ${STORAGE_S3_SECRET_KEY:-}
+      STORAGE_S3_REGION: ${STORAGE_S3_REGION:-us-east-1}
+
+      # Monitoring
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: json
+      PROMETHEUS_METRICS_ENABLED: "true"
+
+      # Features
+      FEATURE_MULTI_ADMIN: "true"
+      FEATURE_API_ACCESS: "true"
+      FEATURE_WEBHOOKS: "true"
+      FEATURE_CUSTOM_BRANDING: "true"
+      FEATURE_ADVANCED_ANALYTICS: "true"
+      FEATURE_WHITE_LABEL: "true"
+
+      # Celery
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD}@127.0.0.1:6380/1
+      CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD}@127.0.0.1:6380/2
+    volumes:
+      # Application code is baked into the production image; only persistent storage is mounted.
+      - storage_data:/app/storage
+    network_mode: host
+    depends_on:
+      postgresql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+        reservations:
+          cpus: '1'
+          memory: 1G
+
+  # ---------------------------------------------------------------------------
+  # CELERY WORKER - Background Task Processing
+  # ---------------------------------------------------------------------------
+  celery_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production
+    container_name: hotspot-celery-worker
+    restart: unless-stopped
+    command: >
+      celery -A app.tasks.celery_app worker
+      --loglevel=info
+      --concurrency=4
+      --prefetch-multiplier=4
+      --max-tasks-per-child=1000
+      --queues=default,vouchers,sync,billing,webhooks
+    environment:
+      # Application
+      ENVIRONMENT: production
+      DEBUG: "false"
+      APP_NAME: "Hotspot Platform API"
+      APP_VERSION: ${APP_VERSION:-1.0.0}
+
+      # Database
+      DATABASE_HOST: 127.0.0.1
+      DATABASE_PORT: 5433
+      DATABASE_USER: ${POSTGRES_USER:-hotspot}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD}
+      DATABASE_NAME: ${POSTGRES_DB:-hotspot}
+      DATABASE_POOL_SIZE: 20
+      DATABASE_MAX_OVERFLOW: 10
+
+      # Redis
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6380
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DB: 0
+      REDIS_MAX_CONNECTIONS: 50
+
+      # Security
+      SECRET_KEY: ${SECRET_KEY}
+      ALGORITHM: HS256
+      ACCESS_TOKEN_EXPIRE_MINUTES: 30
+      REFRESH_TOKEN_EXPIRE_DAYS: 30
+      BCRYPT_ROUNDS: 12
+
+      # CORS
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://admin.hotspot-platform.com,https://portal.hotspot-platform.com}
+
+      # FreeRADIUS
+      RADIUS_HOST: 127.0.0.1
+      RADIUS_AUTH_PORT: 1812
+      RADIUS_ACCT_PORT: 1813
+      RADIUS_COA_PORT: 3799
+      RADIUS_SECRET: ${RADIUS_SECRET:-testing123}
+      RADIUS_COA_SECRET: ${COA_SECRET:-coa_secret}
+      RADIUS_TIMEOUT: 5
+      RADIUS_RETRIES: 3
+
+      # MikroTik
+      MIKROTIK_API_PORT: 8728
+      MIKROTIK_API_SSL_PORT: 8729
+      MIKROTIK_API_TIMEOUT: 10
+      MIKROTIK_USE_SSL: "true"
+      MIKROTIK_VERIFY_SSL: "false"
+
+      # Payment Providers
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      PADDLE_VENDOR_ID: ${PADDLE_VENDOR_ID:-}
+      PADDLE_API_KEY: ${PADDLE_API_KEY:-}
+      PADDLE_WEBHOOK_SECRET: ${PADDLE_WEBHOOK_SECRET:-}
+      PADDLE_ENVIRONMENT: production
+      PAYSTACK_SECRET_KEY: ${PAYSTACK_SECRET_KEY:-}
+      PAYSTACK_PUBLIC_KEY: ${PAYSTACK_PUBLIC_KEY:-}
+      PAYSTACK_BASE_URL: ${PAYSTACK_BASE_URL:-https://api.paystack.co}
+      PAYSTACK_DEFAULT_CURRENCY: ${PAYSTACK_DEFAULT_CURRENCY:-NGN}
+      PAYSTACK_CALLBACK_URL: ${PAYSTACK_CALLBACK_URL:-}
+      PAYPAL_CLIENT_ID: ${PAYPAL_CLIENT_ID:-}
+      PAYPAL_CLIENT_SECRET: ${PAYPAL_CLIENT_SECRET:-}
+      PAYPAL_WEBHOOK_ID: ${PAYPAL_WEBHOOK_ID:-}
+      PAYPAL_BASE_URL: ${PAYPAL_BASE_URL:-https://api-m.sandbox.paypal.com}
+      PAYPAL_RETURN_URL: ${PAYPAL_RETURN_URL:-}
+      PAYPAL_CANCEL_URL: ${PAYPAL_CANCEL_URL:-}
+
+      # Email
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_TLS: "true"
+      EMAIL_FROM: ${EMAIL_FROM:-noreply@hotspot-platform.com}
+      EMAIL_FROM_NAME: ${EMAIL_FROM_NAME:-Hotspot Platform}
+
+      # Storage
+      STORAGE_TYPE: ${STORAGE_TYPE:-local}
+      STORAGE_LOCAL_PATH: /app/storage
+      STORAGE_S3_ENDPOINT: ${STORAGE_S3_ENDPOINT:-}
+      STORAGE_S3_BUCKET: ${STORAGE_S3_BUCKET:-}
+      STORAGE_S3_ACCESS_KEY: ${STORAGE_S3_ACCESS_KEY:-}
+      STORAGE_S3_SECRET_KEY: ${STORAGE_S3_SECRET_KEY:-}
+      STORAGE_S3_REGION: ${STORAGE_S3_REGION:-us-east-1}
+
+      # Monitoring
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      PROMETHEUS_METRICS_ENABLED: "true"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: json
+
+      # Features
+      FEATURE_MULTI_ADMIN: "true"
+      FEATURE_API_ACCESS: "true"
+      FEATURE_WEBHOOKS: "true"
+      FEATURE_CUSTOM_BRANDING: "true"
+      FEATURE_ADVANCED_ANALYTICS: "true"
+      FEATURE_WHITE_LABEL: "true"
+
+      # Celery
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD}@127.0.0.1:6380/1
+      CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD}@127.0.0.1:6380/2
+      CELERY_WORKER_PREFETCH_MULTIPLIER: 4
+      CELERY_TASK_ACKS_LATE: "true"
+      CELERY_WORKER_MAX_TASKS_PER_CHILD: 1000
+    volumes:
+      # Application code is baked into the production image; only persistent storage is mounted.
+      - storage_data:/app/storage
+    depends_on:
+      postgresql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "celery", "-A", "app.tasks.celery_app", "inspect", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    network_mode: host
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+
+  # ---------------------------------------------------------------------------
+  # CELERY BEAT - Periodic Task Scheduler
+  # ---------------------------------------------------------------------------
+  celery_beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production
+    container_name: hotspot-celery-beat
+    restart: unless-stopped
+    command: >
+      celery -A app.tasks.celery_app beat
+      --loglevel=info
+      --schedule=/app/celerybeat-schedule
+    environment:
+      # Application
+      ENVIRONMENT: production
+      DEBUG: "false"
+      APP_NAME: "Hotspot Platform API"
+      APP_VERSION: ${APP_VERSION:-1.0.0}
+
+      # Database
+      DATABASE_HOST: 127.0.0.1
+      DATABASE_PORT: 5433
+      DATABASE_USER: ${POSTGRES_USER:-hotspot}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD}
+      DATABASE_NAME: ${POSTGRES_DB:-hotspot}
+      DATABASE_POOL_SIZE: 20
+      DATABASE_MAX_OVERFLOW: 10
+
+      # Redis
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6380
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DB: 0
+      REDIS_MAX_CONNECTIONS: 50
+
+      # Security
+      SECRET_KEY: ${SECRET_KEY}
+      ALGORITHM: HS256
+      ACCESS_TOKEN_EXPIRE_MINUTES: 30
+      REFRESH_TOKEN_EXPIRE_DAYS: 30
+      BCRYPT_ROUNDS: 12
+
+      # CORS
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://admin.hotspot-platform.com,https://portal.hotspot-platform.com}
+
+      # FreeRADIUS
+      RADIUS_HOST: 127.0.0.1
+      RADIUS_AUTH_PORT: 1812
+      RADIUS_ACCT_PORT: 1813
+      RADIUS_COA_PORT: 3799
+      RADIUS_SECRET: ${RADIUS_SECRET:-testing123}
+      RADIUS_COA_SECRET: ${COA_SECRET:-coa_secret}
+      RADIUS_TIMEOUT: 5
+      RADIUS_RETRIES: 3
+
+      # MikroTik
+      MIKROTIK_API_PORT: 8728
+      MIKROTIK_API_SSL_PORT: 8729
+      MIKROTIK_API_TIMEOUT: 10
+      MIKROTIK_USE_SSL: "true"
+      MIKROTIK_VERIFY_SSL: "false"
+
+      # Payment Providers
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      PADDLE_VENDOR_ID: ${PADDLE_VENDOR_ID:-}
+      PADDLE_API_KEY: ${PADDLE_API_KEY:-}
+      PADDLE_WEBHOOK_SECRET: ${PADDLE_WEBHOOK_SECRET:-}
+      PADDLE_ENVIRONMENT: production
+      PAYSTACK_SECRET_KEY: ${PAYSTACK_SECRET_KEY:-}
+      PAYSTACK_PUBLIC_KEY: ${PAYSTACK_PUBLIC_KEY:-}
+      PAYSTACK_BASE_URL: ${PAYSTACK_BASE_URL:-https://api.paystack.co}
+      PAYSTACK_DEFAULT_CURRENCY: ${PAYSTACK_DEFAULT_CURRENCY:-NGN}
+      PAYSTACK_CALLBACK_URL: ${PAYSTACK_CALLBACK_URL:-}
+      PAYPAL_CLIENT_ID: ${PAYPAL_CLIENT_ID:-}
+      PAYPAL_CLIENT_SECRET: ${PAYPAL_CLIENT_SECRET:-}
+      PAYPAL_WEBHOOK_ID: ${PAYPAL_WEBHOOK_ID:-}
+      PAYPAL_BASE_URL: ${PAYPAL_BASE_URL:-https://api-m.sandbox.paypal.com}
+      PAYPAL_RETURN_URL: ${PAYPAL_RETURN_URL:-}
+      PAYPAL_CANCEL_URL: ${PAYPAL_CANCEL_URL:-}
+
+      # Email
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_TLS: "true"
+      EMAIL_FROM: ${EMAIL_FROM:-noreply@hotspot-platform.com}
+      EMAIL_FROM_NAME: ${EMAIL_FROM_NAME:-Hotspot Platform}
+
+      # Storage
+      STORAGE_TYPE: ${STORAGE_TYPE:-local}
+      STORAGE_LOCAL_PATH: /app/storage
+      STORAGE_S3_ENDPOINT: ${STORAGE_S3_ENDPOINT:-}
+      STORAGE_S3_BUCKET: ${STORAGE_S3_BUCKET:-}
+      STORAGE_S3_ACCESS_KEY: ${STORAGE_S3_ACCESS_KEY:-}
+      STORAGE_S3_SECRET_KEY: ${STORAGE_S3_SECRET_KEY:-}
+      STORAGE_S3_REGION: ${STORAGE_S3_REGION:-us-east-1}
+
+      # Monitoring
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      PROMETHEUS_METRICS_ENABLED: "true"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: json
+
+      # Features
+      FEATURE_MULTI_ADMIN: "true"
+      FEATURE_API_ACCESS: "true"
+      FEATURE_WEBHOOKS: "true"
+      FEATURE_CUSTOM_BRANDING: "true"
+      FEATURE_ADVANCED_ANALYTICS: "true"
+      FEATURE_WHITE_LABEL: "true"
+
+      # Celery
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD}@127.0.0.1:6380/1
+      CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD}@127.0.0.1:6380/2
+    volumes:
+      # Application code is baked into the production image; only persistent storage is mounted.
+      - storage_data:/app/storage
+    depends_on:
+      postgresql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    network_mode: host
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+        reservations:
+          cpus: '0.25'
+          memory: 128M
+
+  # ---------------------------------------------------------------------------
+  # FLOWER - Celery Monitoring (Optional, disable in production if not needed)
+  # ---------------------------------------------------------------------------
+  flower:
+    image: mher/flower:2.0
+    container_name: hotspot-flower
+    restart: unless-stopped
+    command: ["celery", "flower", "--address=127.0.0.1", "--port=5555", "--url_prefix=/flower"]
+    environment:
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD}@127.0.0.1:6380/1
+      FLOWER_PORT: 5555
+      FLOWER_BASIC_AUTH: ${FLOWER_BASIC_AUTH:-admin:changeme}
+      FLOWER_URL_PREFIX: /flower
+    network_mode: host
+    depends_on:
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+
+  # ---------------------------------------------------------------------------
+  # NGINX - Reverse Proxy, SSL Termination, Captive Portal Routing
+  # PORTS 38080/38443 to avoid conflict with Apache on 80/443
+  # ---------------------------------------------------------------------------
+  nginx:
+    image: nginx:alpine
+    container_name: hotspot-nginx
+    restart: unless-stopped
+    environment:
+      # Domain configuration
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:-admin.hotspot-platform.com}
+      PORTAL_DOMAIN: ${PORTAL_DOMAIN:-portal.hotspot-platform.com}
+      API_DOMAIN: ${API_DOMAIN:-api.hotspot-platform.com}
+
+      # SSL
+      SSL_CERT_PATH: /etc/letsencrypt/live/${ADMIN_DOMAIN:-admin.hotspot-platform.com}/fullchain.pem
+      SSL_KEY_PATH: /etc/letsencrypt/live/${ADMIN_DOMAIN:-admin.hotspot-platform.com}/privkey.pem
+
+      # Rate limiting
+      RATE_LIMIT_API: 100r/m
+      RATE_LIMIT_PORTAL: 30r/m
+      RATE_LIMIT_LOGIN: 10r/m
+
+      # Proxy settings
+      PROXY_READ_TIMEOUT: 60s
+      PROXY_SEND_TIMEOUT: 60s
+      CLIENT_MAX_BODY_SIZE: 50M
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./nginx/templates:/etc/nginx/templates:ro
+      - ./nginx/certs:/etc/letsencrypt:ro
+      - ./nginx/www:/var/www/certbot:ro
+      - nginx_logs:/var/log/nginx
+      - storage_data:/app/storage:ro
+      - /home/monitor-agent/hotspot-admin/dist:/usr/share/nginx/html/hotspot-admin:ro
+    network_mode: host
+    depends_on:
+      - backend
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 512M
+        reservations:
+          cpus: '0.25'
+          memory: 128M
+
+  # ---------------------------------------------------------------------------
+  # CERTBOT - Let's Encrypt Certificate Management
+  # ---------------------------------------------------------------------------
+  certbot:
+    image: certbot/certbot:latest
+    container_name: hotspot-certbot
+    restart: unless-stopped
+    entrypoint: >
+      /bin/sh -c "
+        trap exit TERM;
+        while :; do
+          certbot renew --quiet --deploy-hook 'nginx -s reload';
+          sleep 12h;
+        done
+      "
+    environment:
+      CERTBOT_EMAIL: ${CERTBOT_EMAIL:-admin@hotspot-platform.com}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:-admin.hotspot-platform.com}
+      PORTAL_DOMAIN: ${PORTAL_DOMAIN:-portal.hotspot-platform.com}
+    volumes:
+      - ./nginx/certs:/etc/letsencrypt
+      - ./nginx/www:/var/www/certbot
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+    depends_on:
+      - nginx
+    network_mode: host
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 128M
+
+# =============================================================================
+# NETWORKS
+# =============================================================================
+networks:
+  hotspot-internal:
+    external: true
+    name: open-design_default
+
+  hotspot-radius:
+    external: true
+    name: open-design_default
+
+# =============================================================================
+# VOLUMES
+# =============================================================================
+volumes:
+  postgresql_data:
+    driver: local
+  redis_data:
+    driver: local
+  freeradius_logs:
+    driver: local
+  freeradius_certs:
+    driver: local
+  storage_data:
+    driver: local
+  celery_beat_data:
+    driver: local
+  nginx_logs:
+    driver: local
+
+# =============================================================================
+# REQUIRED ENVIRONMENT VARIABLES (define in .env file)
+# =============================================================================
+# POSTGRES_PASSWORD=your_secure_password_here
+# POSTGRES_DB=hotspot
+# POSTGRES_USER=hotspot
+# RADIUS_SECRET=your_radius_secret_min_16_chars
+# COA_SECRET=your_coa_secret_min_16_chars
+# SECRET_KEY=your_32_byte_hex_secret_key
+# REDIS_PASSWORD=your_redis_password_here
+# STRIPE_SECRET_KEY=sk_live_...
+# STRIPE_WEBHOOK_SECRET=whsec_...
+# PADDLE_API_KEY=...
+# PADDLE_WEBHOOK_SECRET=...
+# SMTP_HOST=smtp.example.com
+# SMTP_USER=...
+# SMTP_PASSWORD=...
+# ADMIN_DOMAIN=admin.yourdomain.com
+# PORTAL_DOMAIN=portal.yourdomain.com
+# API_DOMAIN=api.yourdomain.com
+# CERTBOT_EMAIL=admin@yourdomain.com

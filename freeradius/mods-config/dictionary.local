@@ -1,0 +1,4 @@
+#
+# Local dictionary file for hotspot platform
+# Both rlm_counter and rlm_sqlcounter create their counter attributes automatically
+# No additional attributes needed in dictionary.local
